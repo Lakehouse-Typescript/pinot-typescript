@@ -1,0 +1,28 @@
+{
+  "tableName": "orders",
+  "columns": {
+    "id": "STRING",
+    "region": "STRING",
+    "product": "STRING",
+    "cents": "INT",
+    "version": "LONG",
+    "deleted": "BOOLEAN"
+  },
+  "primaryKeyColumns": ["id"],
+  "upsertConfig": {
+    "mode": "FULL",
+    "comparisonColumns": ["version"],
+    "deleteRecordColumn": "deleted"
+  },
+  "tableIndexConfig": {
+    "invertedIndexColumns": ["region"],
+    "rangeIndexColumns": ["cents"],
+    "starTreeIndexConfigs": [
+      {
+        "dimensionsSplitOrder": ["product", "region"],
+        "functionColumnPairs": ["COUNT__*", "SUM__cents"],
+        "maxLeafRecords": 1
+      }
+    ]
+  }
+}

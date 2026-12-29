@@ -1,0 +1,73 @@
+{
+  "name": "pinot-typescript",
+  "version": "0.1.0",
+  "description": "Run real-time analytical SQL over Kafka and local data with a TypeScript implementation of Apache Pinot's indexing and upsert model.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "keywords": [
+    "apache-pinot",
+    "kafka",
+    "analytics",
+    "olap",
+    "star-tree",
+    "typescript",
+    "sql"
+  ],
+  "files": [
+    "dist",
+    "README.md",
+    "GUIDE.md",
+    "LICENSE",
+    "examples"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./kafka": {
+      "types": "./dist/kafka.d.ts",
+      "default": "./dist/kafka.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "pinot-typescript": "dist/cli.js"
+  },
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "npm run clean && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "biome lint src test scripts examples",
+    "format": "biome format --write src test scripts examples package.json tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:kafka": "npm run build && node --test test/integration/kafka.mjs",
+    "bench": "npm run build && node scripts/bench.mjs",
+    "check": "npm run format:check && npm run lint && npm test && tsc -p test/tsconfig.json && node examples/orders.mjs",
+    "prepack": "npm run build",
+    "test:pinot": "npm run build && node --test test/reference/pinot.mjs",
+    "test:package": "npm run build && node scripts/package.mjs",
+    "demo": "npm run build && node examples/orders.mjs",
+    "format:check": "biome format src test scripts examples package.json tsconfig.json"
+  },
+  "devDependencies": {
+    "@biomejs/biome": ">=2",
+    "@types/node": ">=22.15",
+    "kafka-platform": ">=0.1.0",
+    "kafkajs": ">=2",
+    "typescript": ">=5.8"
+  }
+}
