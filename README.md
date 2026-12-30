@@ -2,7 +2,7 @@
 
 Query Kafka events and local rows with SQL in a single Node.js process. This independent TypeScript database implements [Apache Pinot](https://pinot.apache.org/) concepts including columnar segments, star-tree aggregation, inverted and range indexes, and full and partial upserts.
 
-Node.js 22.15+ · [Guide](GUIDE.md) · [Table configuration](examples/orders.json) · [Live Kafka example](examples/live.mjs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [Quick start](#try-it-locally) · [CLI](#command-line) · [Guide](https://github.com/Lakehouse-Typescript/pinot-typescript/blob/main/GUIDE.md) · [Table configuration](examples/orders.json) · [Live Kafka example](examples/live.mjs) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Try it locally
 
@@ -84,3 +84,9 @@ curl -s http://127.0.0.1:8099/query/sql \
 ```
 
 See the [guide](GUIDE.md) for Kafka Platform and KafkaJS, checkpoint recovery, partial upserts, SQL profiles, and local verification.
+
+## Command line
+
+After `npm run build`, use `node dist/cli.js --help` for options or `node dist/cli.js --version` to check the version. The installed command is `pinot-typescript`.
+
+Try `node dist/cli.js serve --port 0` to start an in-memory server on a free loopback port. Use the printed address for HTTP requests. Add `--db` when you want to query the same tables after a restart.
