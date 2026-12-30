@@ -1,5 +1,5 @@
 import type { Pinot } from './database.js';
-import type { IngestionOptions, IngestionResult, KafkaRecord } from './records.js';
+import type { AsyncIngestionOptions, IngestionOptions, IngestionResult, KafkaRecord } from './records.js';
 import { check } from './values.js';
 
 export interface StreamOptions extends IngestionOptions {
@@ -8,6 +8,8 @@ export interface StreamOptions extends IngestionOptions {
   groupId: string;
   fromBeginning?: boolean;
   signal: AbortSignal;
+  decodeAsync?: AsyncIngestionOptions['decodeAsync'];
+  decodeConcurrency?: number;
   onBatch?: (result: IngestionResult) => void | Promise<void>;
 }
 
@@ -59,6 +61,14 @@ export interface KafkaJSClient {
 
 function validate(db: Pinot, options: StreamOptions) {
   check(options.signal && options.topic && options.groupId, 'KAFKA', 'Specify topic, groupId and signal');
+  check(!(options.decode && options.decodeAsync), 'KAFKA', 'Choose either decode or decodeAsync');
+  if (options.decodeConcurrency !== undefined) {
+    check(
+      options.decodeAsync && Number.isSafeInteger(options.decodeConcurrency) && options.decodeConcurrency > 0,
+      'KAFKA',
+      'Set decodeAsync and a positive integer decodeConcurrency',
+    );
+  }
   db.checkpoints(options.table);
 }
 
@@ -89,7 +99,18 @@ export async function runKafkaPlatform(db: Pinot, client: PlatformClient, option
         'KAFKA',
         'Unexpected topic in poll',
       );
-      const result = db.ingestKafka(table, records, options);
+      let result: IngestionResult;
+      if (options.decodeAsync) {
+        try {
+          result = await db.ingestKafkaAsync(table, records, {
+            ...options,
+            decodeAsync: options.decodeAsync,
+          });
+        } catch (error) {
+          if (signal.aborted && error === signal.reason) break;
+          throw error;
+        }
+      } else result = db.ingestKafka(table, records, options);
       await consumer.commit(
         result.checkpoints.map((cp) => ({ topic, partition: cp.partition, offset: cp.nextOffset })),
       );
@@ -110,6 +131,7 @@ export async function runKafkaJS(db: Pinot, client: KafkaJSClient, options: Stre
   const done = new Promise<void>((resolve) => {
     finish = resolve;
   });
+  const stale = new Error('Batch is no longer current');
   let failure: unknown;
   let stopped = false;
   const stop = () => {
@@ -138,8 +160,21 @@ export async function runKafkaJS(db: Pinot, client: KafkaJSClient, options: Stre
           check(batch.topic === topic, 'KAFKA', 'Unexpected topic in batch');
           const { partition } = batch;
           const records = batch.messages.map((message) => ({ ...message, topic, partition }));
-          const result = db.ingestKafka(table, records, options);
-          await heartbeat();
+          let result: IngestionResult;
+          if (options.decodeAsync) {
+            result = await db.ingestKafkaAsync(table, records, {
+              ...options,
+              decodeAsync: options.decodeAsync,
+              async beforeWrite() {
+                if (stopped || !isRunning() || isStale()) throw stale;
+                await heartbeat();
+                if (stopped || !isRunning() || isStale()) throw stale;
+              },
+            });
+          } else {
+            result = db.ingestKafka(table, records, options);
+            await heartbeat();
+          }
           if (stopped || !isRunning() || isStale()) return;
           await consumer.commitOffsets(
             result.checkpoints.map((cp) => ({ topic, partition, offset: String(cp.nextOffset) })),
@@ -147,6 +182,7 @@ export async function runKafkaJS(db: Pinot, client: KafkaJSClient, options: Stre
           resolveOffset(batch.messages.at(-1)!.offset);
           await options.onBatch?.(result);
         } catch (error) {
+          if (error === stale || (signal.aborted && error === signal.reason)) return;
           // Surface failures to the owner of the run loop. Leaving this offset
           // unresolved allows a fresh consumer to replay the same batch.
           fail(error);

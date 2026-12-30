@@ -243,3 +243,291 @@ test('aborted polling closes the consumer and independent failures propagate', a
     assert.ok(closed);
   }
 });
+
+test('async ingestion bounds outstanding work, skips replays and applies offset order', async () => {
+  const db = make();
+  db.createTable({ tableName: 'other', columns: { id: 'INT' } });
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  const order = [];
+  let outstanding = 0,
+    peak = 0;
+  const call = db.ingestKafkaAsync('events', [event(0), event(1), event(1), event(2), event(8)], {
+    decodeConcurrency: 2,
+    async decodeAsync(record) {
+      peak = Math.max(peak, ++outstanding);
+      if (record.offset === '0') await first.promise;
+      if (record.offset === '1') await second.promise;
+      order.push(record.offset);
+      outstanding--;
+      return record.offset === '8' ? null : JSON.parse(record.value);
+    },
+  });
+  assert.equal(peak, 2);
+  assert.deepEqual(db.query(sql).rows, []);
+  assert.deepEqual(db.checkpoints('events'), []);
+  assert.throws(() => db.insert('events', []), /write is already/);
+  assert.throws(() => db.ingestKafka('events', []), /write is already/);
+  assert.throws(() => db.dropTable('events'), /write is already/);
+  assert.throws(() => db.close(), /write is already/);
+  await assert.rejects(
+    db.ingestKafkaAsync('events', [], { decodeAsync: async () => null }),
+    /write is already/,
+  );
+  db.insert('other', [{ id: 1 }]);
+  second.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(order, ['1', '2', '8']);
+  assert.deepEqual(db.query(sql).rows, []);
+  first.resolve();
+  const result = await call;
+  assert.equal(peak, 2);
+  assert.equal(result.duplicates, 1);
+  assert.equal(result.skipped, 1);
+  assert.equal(result.inserted, 1);
+  assert.equal(result.updated, 2);
+  assert.equal(result.stale, 0);
+  assert.equal(result.checkpoints[0].nextOffset, 9n);
+  assert.deepEqual(db.query(sql).rows, [{ id: 'A', v: 2n, qty: 3 }]);
+  const replay = await db.ingestKafkaAsync('events', [event(0), event(8)], {
+    async decodeAsync() {
+      assert.fail('replayed offset');
+    },
+  });
+  assert.equal(replay.duplicates, 2);
+  assert.deepEqual(db.query('SELECT id FROM other').rows, [{ id: 1 }]);
+  db.close();
+});
+
+test('failed async decoding drains started work and leaves every partition ready for retry', async () => {
+  const db = make();
+  const gate = Promise.withResolvers();
+  const started = [];
+  const input = [event(0), event(2, 'B', 2, 1), event(4)];
+  const failure = db.ingestKafkaAsync('events', input, {
+    decodeConcurrency: 2,
+    async decodeAsync(record) {
+      started.push(record.offset);
+      if (record.offset === '2') throw new Error('schema unavailable');
+      await gate.promise;
+      return JSON.parse(record.value);
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.throws(() => db.flush('events'), /write is already/);
+  gate.resolve();
+  await assert.rejects(failure, /Decode failed at raw\[1\] offset 2: schema unavailable/);
+  assert.deepEqual(started, ['0', '2']);
+  assert.deepEqual(db.query(sql).rows, []);
+  assert.deepEqual(db.checkpoints('events'), []);
+  await assert.rejects(
+    db.ingestKafkaAsync('events', input, {
+      async decodeAsync(r) {
+        return r.partition === 1 ? { id: 'B', v: 2n, qty: 1.2 } : JSON.parse(r.value);
+      },
+    }),
+    /raw\[1\] offset 2.*INT.*qty/,
+  );
+  assert.deepEqual(db.checkpoints('events'), []);
+  let active = 0;
+  const result = await db.ingestKafkaAsync('events', input, {
+    async decodeAsync(record) {
+      assert.equal(++active, 1);
+      await Promise.resolve();
+      active--;
+      return JSON.parse(record.value);
+    },
+  });
+  assert.equal(result.duplicates, 0);
+  assert.deepEqual(
+    result.checkpoints.map((cp) => cp.nextOffset),
+    [5n, 3n],
+  );
+  assert.deepEqual(db.query(sql).rows, [
+    { id: 'A', v: 4n, qty: 2 },
+    { id: 'B', v: 2n, qty: 2 },
+  ]);
+});
+
+test('async decoding rejects invalid options, invalid metadata and cancellation before publication', async () => {
+  const db = make();
+  const decodeAsync = async (record) => JSON.parse(record.value);
+  for (const decodeConcurrency of [0, -1, 1.2, Infinity, NaN, '2', null]) {
+    await assert.rejects(
+      db.ingestKafkaAsync('events', [event(0)], { decodeAsync, decodeConcurrency }),
+      /decodeConcurrency/,
+    );
+  }
+  await assert.rejects(db.ingestKafkaAsync('events', [event(0)], {}), /decodeAsync/);
+  await assert.rejects(
+    db.ingestKafkaAsync('events', [event(0)], { decodeAsync: async () => [] }),
+    /Decoder must return/,
+  );
+  await assert.rejects(db.ingestKafkaAsync('events', [event(4), event(1)], { decodeAsync }), /ordered/);
+  for (const when of ['before', 'during', 'check']) {
+    const controller = new AbortController();
+    const cancel = () => controller.abort(new Error('rebalance'));
+    if (when === 'before') cancel();
+    await assert.rejects(
+      db.ingestKafkaAsync('events', [event(0)], {
+        signal: controller.signal,
+        async decodeAsync(record) {
+          if (when === 'during') cancel();
+          return decodeAsync(record);
+        },
+        beforeWrite() {
+          if (when === 'check') cancel();
+        },
+      }),
+      /rebalance/,
+    );
+    assert.deepEqual(db.checkpoints('events'), []);
+    assert.deepEqual(db.query(sql).rows, []);
+  }
+});
+
+test('Kafka Platform async failures, cancellation and replay commit only successful batches', async () => {
+  const db = make();
+  let closed = 0,
+    commits = 0;
+  for (const mode of ['failure', 'abort', 'commit', 'repair']) {
+    const control = new AbortController();
+    const client = {
+      consumer: () => ({
+        subscribe() {},
+        async poll() {
+          return [event(0), event(1)];
+        },
+        async commit(offsets) {
+          commits++;
+          assert.deepEqual(offsets, [{ topic, partition: 0, offset: 2n }]);
+          assert.deepEqual(db.query(sql).rows, [{ id: 'A', v: 1n, qty: 2 }]);
+          if (mode === 'commit') throw new Error('commit failed');
+          control.abort();
+        },
+        async close() {
+          closed++;
+        },
+      }),
+    };
+    const run = runKafkaPlatform(db, client, {
+      table: 'events',
+      topic,
+      groupId: 'test',
+      signal: control.signal,
+      async decodeAsync(record) {
+        if (mode === 'repair') assert.fail('Replayed a committed row');
+        if (mode === 'abort') control.abort();
+        if (mode === 'failure' && record.offset === '1') throw new Error('bad datum');
+        return JSON.parse(record.value);
+      },
+    });
+    if (mode === 'failure' || mode === 'commit') await assert.rejects(run, /bad datum|commit failed/);
+    else await run;
+    if (mode === 'failure' || mode === 'abort') {
+      assert.deepEqual(db.checkpoints('events'), []);
+      assert.equal(commits, 0);
+    }
+  }
+  assert.equal(closed, 4);
+  assert.equal(commits, 2);
+});
+
+test('KafkaJS verifies ownership after async decoding and heartbeat', async () => {
+  for (const scenario of ['stale', 'failed', 'success']) {
+    const db = make();
+    const control = new AbortController();
+    let stale = false;
+    const calls = [];
+    const run = runKafkaJS(
+      db,
+      {
+        consumer: () => ({
+          on() {
+            return () => {};
+          },
+          async subscribe() {},
+          async connect() {},
+          async disconnect() {},
+          async run({ eachBatch }) {
+            await eachBatch({
+              batch: { topic, partition: 0, messages: [event(0)] },
+              isRunning: () => true,
+              isStale: () => stale,
+              async heartbeat() {
+                calls.push('heartbeat');
+                stale = scenario === 'stale';
+              },
+              resolveOffset() {
+                calls.push('resolved');
+              },
+            });
+            control.abort();
+          },
+          async commitOffsets() {
+            calls.push('commit');
+          },
+        }),
+      },
+      {
+        table: 'events',
+        topic,
+        groupId: 'test',
+        signal: control.signal,
+        async decodeAsync(record) {
+          if (scenario === 'failed') throw new Error('registry unavailable');
+          return JSON.parse(record.value);
+        },
+      },
+    );
+    if (scenario === 'failed') await assert.rejects(run, /registry unavailable/);
+    else await run;
+    assert.deepEqual(
+      calls,
+      scenario === 'success'
+        ? ['heartbeat', 'commit', 'resolved']
+        : scenario === 'stale'
+          ? ['heartbeat']
+          : [],
+    );
+    assert.equal(db.checkpoints('events').length, scenario === 'success' ? 1 : 0);
+  }
+});
+
+test('tombstones preserve an initial byte order mark in a string key', () => {
+  const db = make();
+  const id = '\uFEFFA';
+  db.ingestKafka('events', [event(0, 'A'), event(1, id)]);
+  const padded = Buffer.from('X' + id + 'Z');
+  const tombstone = { ...event(2), key: padded.subarray(1, -1), value: null, timestamp: 2n };
+  db.ingestKafka('events', [tombstone], { tombstones: 'delete' });
+  assert.deepEqual(db.query(sql).rows, [{ id: 'A', v: 0n, qty: 1 }]);
+});
+
+test('partition runs keep independent source, topic and partition watermarks when interleaved', () => {
+  const db = new Pinot();
+  db.createTable({ tableName: 'events', columns: { id: 'INT' } });
+  const send = (topic, partition, offset) => ({ topic, partition, offset, value: '{}' });
+  const batch = [
+    send('a', 0, 0n),
+    send('a', 0, 4n),
+    send('b', 0, 1n),
+    send('a', 1, 2n),
+    send('a', 0, 4n),
+    send('b', 0, 5n),
+  ];
+  const result = db.ingestKafka('events', batch, { sourceId: 'ledger' });
+  assert.equal(result.inserted, 5);
+  assert.equal(result.duplicates, 1);
+  assert.deepEqual(
+    result.checkpoints.map((cp) => cp.nextOffset),
+    [5n, 6n, 3n],
+  );
+  assert.equal(db.ingestKafka('events', batch, { sourceId: 'ledger' }).duplicates, 6);
+  assert.equal(db.ingestKafka('events', batch, { sourceId: 'mirror' }).inserted, 5);
+  assert.throws(
+    () => db.ingestKafka('events', [...batch, send('a', 0, 3n)], { sourceId: 'other' }),
+    /ordered/,
+  );
+  assert.equal(db.checkpoints('events').length, 6);
+});

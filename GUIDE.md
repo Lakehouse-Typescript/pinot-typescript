@@ -87,6 +87,41 @@ For a custom format, supply a synchronous `decode(record)` that returns an input
 
 The default decoder treats a null Kafka value as a request for an explicit policy. Use `tombstones: 'skip'` or `tombstones: 'delete'`. The latter reads a single primary key from the message key and uses the Kafka timestamp as the comparison value. Use a custom decoder for composite keys or a separate application version clock.
 
+### Decode with a schema registry
+
+Use `decodeAsync` with either Kafka runner or `db.ingestKafkaAsync` for an
+existing batch. The following example uses a shared
+`SchemaRegistrySerde` instance named `serde` from
+`schema-registry-kafka/serde`. The registry resolves both writer versions
+into the same table columns.
+
+```js
+const reader = { subject: 'orders-value', version: 2 };
+const result = await db.ingestKafkaAsync('orders', batch, {
+  decodeConcurrency: 4,
+  async decodeAsync(record) {
+    if (record.value === null) return null;
+    const message = await serde.decode(record.value, { reader });
+    return message.value;
+  },
+});
+```
+
+The decoder handles tombstones and returns a row or `null` to skip.
+One decoder runs at a time by default. Set `decodeConcurrency` to a
+positive integer to overlap independent requests. Results apply in delivery
+order. Replays skip decoding, and every partition advances together after
+successful decoding, validation and storage. An error drains outstanding
+calls and keeps the previous batch visible. A supplied `signal` can cancel
+publication. For an existing batch, `beforeWrite` can check ownership after
+decoding and throw to discard the batch.
+
+While decoding, queries read the last committed state and other tables
+remain writable. Await the batch before writing to that table again or
+closing the database. For local Avro schemas, use a synchronous
+`decode(record)` with `compileAvroDatum(schema, { plainRecords: true })`
+from `avro-type` to return plain rows directly from the binary payload.
+
 ## Upserts
 
 Append rows by default. For upserts, define `primaryKeyColumns` and choose `FULL` or `PARTIAL` in `upsertConfig.mode`. Set `comparisonColumns` or supply `timeColumnName` as the default version. Multiple comparison columns support independent producers. Supply exactly one version per event. The engine compares that column with its own prior value and retains the other clocks.

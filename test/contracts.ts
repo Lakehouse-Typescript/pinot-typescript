@@ -18,3 +18,13 @@ void runKafkaJS(db, new Kafka({ brokers }), opts);
 void runKafkaPlatform(db, new KafkaClient({ brokers }), opts);
 const cents: bigint | undefined = db.query<{ cents: bigint }>('SELECT cents FROM orders').rows[0]?.cents;
 console.log(cents);
+const decoding = {
+  ...opts,
+  decodeConcurrency: 4,
+  async decodeAsync() {
+    return { cents: 100n };
+  },
+};
+void db.ingestKafkaAsync('orders', [], decoding);
+void runKafkaJS(db, new Kafka({ brokers }), decoding);
+void runKafkaPlatform(db, new KafkaClient({ brokers }), decoding);

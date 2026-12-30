@@ -1,6 +1,12 @@
 import { execute } from './query/execute.js';
 import { parse } from './query/sql.js';
-import { ingest, type IngestionOptions, type KafkaRecord } from './records.js';
+import {
+  ingest,
+  ingestAsync,
+  type AsyncIngestionOptions,
+  type IngestionOptions,
+  type KafkaRecord,
+} from './records.js';
 import type { Storage } from './storage.js';
 import { Table } from './table.js';
 import type { InputRow, QueryOptions, QueryResult, Row, TableConfig } from './types.js';
@@ -11,6 +17,7 @@ export class Pinot {
   private readonly storage?: Storage;
   private closed = false;
   private writing = false;
+  private readonly decoding = new Set<string>();
 
   constructor(storage?: Storage) {
     this.storage = storage;
@@ -45,6 +52,11 @@ export class Pinot {
     return table;
   }
 
+  private writableTable(name: string) {
+    check(!this.decoding.has(name), 'ROW', `A write is already in progress on ${name}`);
+    return this.table(name);
+  }
+
   createTable(config: TableConfig) {
     return this.write(() => {
       const table = new Table(config, this.storage);
@@ -57,7 +69,7 @@ export class Pinot {
 
   dropTable(name: string) {
     this.write(() => {
-      this.table(name);
+      this.writableTable(name);
       this.storage?.drop(name);
       this.tables.delete(name);
     });
@@ -79,11 +91,21 @@ export class Pinot {
   }
 
   insert(name: string, rows: readonly InputRow[]) {
-    return this.write(() => this.table(name).write(rows));
+    return this.write(() => this.writableTable(name).write(rows));
   }
 
   ingestKafka(name: string, records: readonly KafkaRecord[], options: IngestionOptions = {}) {
-    return this.write(() => ingest(this.table(name), records, options));
+    return this.write(() => ingest(this.writableTable(name), records, options));
+  }
+
+  async ingestKafkaAsync(name: string, records: readonly KafkaRecord[], options: AsyncIngestionOptions) {
+    const table = this.write(() => this.writableTable(name));
+    this.decoding.add(name);
+    try {
+      return await ingestAsync(table, records, options);
+    } finally {
+      this.decoding.delete(name);
+    }
   }
 
   checkpoints(name: string) {
@@ -108,17 +130,18 @@ export class Pinot {
 
   /** Seal the current segment and precompute configured star-trees. */
   flush(name: string) {
-    this.write(() => this.table(name).seal());
+    this.write(() => this.writableTable(name).seal());
   }
 
   /** Reclaim superseded documents while keeping the latest tombstone per deleted key. */
   compact(name: string) {
-    return this.write(() => this.table(name).compact());
+    return this.write(() => this.writableTable(name).compact());
   }
 
   close() {
     if (this.closed) return;
     this.write(() => {
+      check(!this.decoding.size, 'ROW', 'A write is already in progress');
       this.storage?.close();
       this.tables.clear();
       this.closed = true;
