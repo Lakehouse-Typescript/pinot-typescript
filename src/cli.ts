@@ -38,7 +38,7 @@ Options:
   --config FILE   Create a table from its configuration when starting the server
   --write         Allow HTTP writes
   -h, --help      Show this help
-  --version       Print the package version
+  --version       Print the installed version
 
 Example:
   pinot-typescript serve --port 0`);

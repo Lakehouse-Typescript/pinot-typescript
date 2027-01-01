@@ -1,3 +1,5 @@
+// Run `npm run demo` from the repository root.
+
 import { Pinot } from 'pinot-typescript';
 
 import orders from './orders.json' with { type: 'json' };

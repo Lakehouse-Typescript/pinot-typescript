@@ -1,5 +1,9 @@
 # Operating Pinot TypeScript
 
+[Project overview](README.md) · [Quick start](README.md#try-it-locally) · [CLI](README.md#command-line)
+
+[Choose a storage mode](#choose-a-storage-mode) · [Define a table](#define-a-table) · [Stream Kafka records](#stream-kafka-records) · [Upserts](#upserts) · [Indexes and SQL](#indexes-and-sql) · [Local HTTP and CLI](#local-http-and-cli) · [Verify locally](#verify-locally) · [Apache Pinot references](#apache-pinot-references)
+
 ## Choose a storage mode
 
 | Entry point | Use |
