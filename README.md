@@ -2,7 +2,7 @@
 
 Query Kafka events and local rows with SQL in a single Node.js process. This independent TypeScript database implements [Apache Pinot](https://pinot.apache.org/) concepts including columnar segments, star-tree aggregation, inverted and range indexes, and full and partial upserts.
 
-Node.js 22.15+ · [Quick start](#try-it-locally) · [CLI](#command-line) · [Guide](https://github.com/Lakehouse-Typescript/pinot-typescript/blob/main/GUIDE.md) · [Table configuration](examples/orders.json) · [Live Kafka example](examples/live.mjs) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
+Node.js 22.15+ · [Quick start](#try-it-locally) · [Install from source](#install-from-source) · [CLI](#command-line) · [Guide](https://github.com/Lakehouse-Typescript/pinot-typescript/blob/main/GUIDE.md) · [Table configuration](examples/orders.json) · [Live Kafka example](examples/live.mjs) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE)
 
 ## Try it locally
 
@@ -17,7 +17,7 @@ Five events describe three orders. An update changes the price of order A, then 
 
 ## Embed the database
 
-Run `npm pack` in this project and install the resulting archive in your application with `npm install /path/to/pinot-typescript-0.1.0.tgz`. The embedded engine uses zero runtime dependencies.
+[Install from source](#install-from-source) to use this checkout in another project. The embedded engine uses zero runtime dependencies.
 
 ```js
 import { Pinot } from 'pinot-typescript';
@@ -90,3 +90,15 @@ See the [guide](GUIDE.md) for Kafka Platform and KafkaJS, checkpoint recovery, p
 After `npm run build`, use `node dist/cli.js --help` for options or `node dist/cli.js --version` to check the version. The installed command is `pinot-typescript`.
 
 Try `node dist/cli.js serve --port 0` to start an in-memory server on a free loopback port. Use the printed address for HTTP requests. Add `--db` when you want to query the same tables after a restart.
+
+## Install from source
+
+From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `pinot-typescript` CLI.
+
+```sh
+npm install
+app=$(mktemp -d)
+npm pack --silent --pack-destination "$app"
+npm --prefix "$app" install "$app"/*.tgz
+"$app/node_modules/.bin/pinot-typescript" --version
+```

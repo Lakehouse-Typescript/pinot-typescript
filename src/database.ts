@@ -7,7 +7,7 @@ import {
   type IngestionOptions,
   type KafkaRecord,
 } from './records.js';
-import type { Storage } from './storage.js';
+import type { Checkpoint, Storage } from './storage.js';
 import { Table } from './table.js';
 import type { InputRow, QueryOptions, QueryResult, Row, TableConfig } from './types.js';
 import { check } from './values.js';
@@ -108,7 +108,7 @@ export class Pinot {
     }
   }
 
-  checkpoints(name: string) {
+  checkpoints(name: string): Checkpoint[] {
     return Array.from(this.table(name).offsets.values(), (offset) => ({ ...offset }));
   }
 
@@ -152,3 +152,6 @@ export class Pinot {
     this.close();
   }
 }
+
+export type TableDescription = ReturnType<Pinot['describe']>;
+export type SegmentStats = TableDescription['segments'][number];
